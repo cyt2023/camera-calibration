@@ -1,0 +1,54 @@
+#!/bin/bash
+# Camera calibration, run on the robot itself:
+#
+#   ros2 run lwm_tf camera_calibration [field|check|ground|selftest] [options]
+#
+#   field     (default) stand on the halfway/touchline crossing facing into the field, sweep the head,
+#             fit the camera mount to the field lines (+ detected crosses if the vision node runs).
+#             Name the field: --field-name Incheon2026 (or RoboticsLabGeminiNoord, or 'active').
+#   check     grab one image and save it with the detected field-line pixels marked
+#   ground    quick floor check (depth floor vs leg kinematics), no known spot needed
+#   selftest  solver check on synthetic data, no robot motion
+#
+# The robot must stand in walking mode. Run only the vision node, not the match stack, during
+# calibration. The sweep stops (head back to centre, nothing saved) if the robot leaves walking mode,
+# tilts more than 10 deg, or the head does not follow the commands. The correction goes to ~/.humanoid/camera_correction.yaml and is applied by
+# lwm_tf's tf_tree.launch.py at the next stack start. Pass --help after the mode for its options.
+set -eo pipefail
+
+mode="${1:-field}"
+case "$mode" in
+    field|check|ground|selftest) shift || true ;;
+    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) mode=field ;;
+    *) echo "unknown mode '$mode' (field|check|ground|selftest)" >&2; exit 1 ;;
+esac
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"  # not resolved: keeps the install layout with symlink installs
+sdk_python=/opt/booster/BoosterAutoHandeyeCalib/install/auto_handeye_calib/share/auto_handeye_calib/handeye_calib/bin/python
+if [ ! -x "$sdk_python" ]; then
+    echo "Booster SDK Python not found at $sdk_python (is this a Booster robot?)" >&2
+    exit 1
+fi
+
+# ROS, Booster interfaces and this workspace (for perception2lwm_msgs). The setup scripts read unset variables.
+set +u
+source /opt/ros/humble/setup.bash
+source /opt/booster/BoosterRos2Interface/install/setup.bash 2>/dev/null || true
+for ws in "$here/../../.." "$here/../.."; do  # isolated install: <ws>/lwm_tf/lib/lwm_tf; merged: <ws>/lib/lwm_tf
+    if [ -f "$ws/local_setup.bash" ]; then
+        source "$ws/local_setup.bash"
+        break
+    fi
+done
+export FASTRTPS_DEFAULT_PROFILES_FILE="${FASTRTPS_DEFAULT_PROFILES_FILE:-/opt/booster/config/dds_configs/single-board_configs/fastdds_profile.xml}"
+export ROS_LOCALHOST_ONLY=0
+
+filter() { grep --line-buffered -vE "InitChannel|Network interface not specified" || true; }
+case "$mode" in
+    field)    "$sdk_python" -W ignore "$here/camera_field_calibration.py" "$@" 2>&1 | filter ;;
+    check)    "$sdk_python" -W ignore "$here/camera_field_calibration.py" --check-lines "$@" 2>&1 | filter ;;
+    ground)   "$sdk_python" -W ignore "$here/camera_ground_check.py" "$@" 2>&1 | filter ;;
+    selftest) "$sdk_python" -W ignore "$here/camera_field_calibration.py" --selftest "$@" 2>&1 | filter ;;
+esac
+exit "${PIPESTATUS[0]}"
