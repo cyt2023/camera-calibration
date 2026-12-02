@@ -128,14 +128,19 @@ def available_fields() -> list[str]:
 
 # ---------------------------------------------------------------- safety
 # Must match lwm_tf/launch/camera_correction.py: a correction outside these is never written.
-MAX_ROTATION_DEG = 3.0
+MAX_ROTATION_DEG = 2.0
 MAX_TRANSLATION_M = 0.05
+# A robot's mount does not move between calibrations unless it was hit. A larger change than this
+# against the saved correction needs a human to look, so it is not overwritten automatically.
+MAX_JUMP_DEG = 1.0
+MAX_JUMP_M = 0.02
 
 
-def write_correction(path: str, data: dict, source: str) -> None:
+def write_correction(path: str, data: dict, source: str, accept_jump: bool = False) -> None:
     """Atomically write the correction file read by lwm_tf at launch (temp file + rename).
 
-    Refuses values the launch would reject, so a half-written or out-of-range file never exists.
+    Refuses values the launch would reject, so a half-written or out-of-range file never exists, and
+    refuses a large change against the saved correction unless accept_jump is set.
     """
     import yaml
     corr = data["camera_link_joint_correction"]
@@ -143,6 +148,18 @@ def write_correction(path: str, data: dict, source: str) -> None:
         limit = MAX_ROTATION_DEG if key.endswith("_deg") else MAX_TRANSLATION_M
         if not np.isfinite(value) or abs(value) > limit:
             raise ValueError(f"{key}={value} outside +-{limit}: not saved. Check the camera mount.")
+    if not accept_jump and os.path.isfile(path):
+        try:
+            old = (yaml.safe_load(open(path)) or {}).get("camera_link_joint_correction") or {}
+        except Exception:  # noqa: BLE001 - an unreadable old file is simply replaced
+            old = {}
+        for key, value in corr.items():
+            limit = MAX_JUMP_DEG if key.endswith("_deg") else MAX_JUMP_M
+            change = abs(value - float(old.get(key, 0.0)))
+            if old and change > limit:
+                raise ValueError(f"{key} changed by {change:.3g} against the saved correction ({old.get(key, 0.0)} -> {value}),"
+                                 f" more than {limit}: not saved. Check the mount (was the robot hit?) and rerun,"
+                                 f" or pass --accept-jump to overwrite.")
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = f"{path}.tmp{os.getpid()}"
     with open(tmp, "w", encoding="utf-8") as handle:

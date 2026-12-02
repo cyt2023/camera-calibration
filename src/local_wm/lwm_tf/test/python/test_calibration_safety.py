@@ -86,3 +86,23 @@ def test_sweep_guard_stops_when_imu_goes_silent():
     time.sleep(0.6)
     with pytest.raises(SafetyStop, match="IMU"):
         guard.check_mode()
+
+
+def test_write_correction_refuses_large_jump_unless_accepted(tmp_path):
+    path = tmp_path / "camera_correction.yaml"
+    write_correction(str(path), _data(pitch_deg=0.5, z_m=0.02), source="test")
+    write_correction(str(path), _data(pitch_deg=0.9, z_m=0.025), source="test")  # small change: fine
+    with pytest.raises(ValueError, match="accept-jump"):
+        write_correction(str(path), _data(pitch_deg=1.95, z_m=0.025), source="test")  # +1.05 deg
+    with pytest.raises(ValueError, match="accept-jump"):
+        write_correction(str(path), _data(pitch_deg=0.9, z_m=0.05), source="test")  # +2.5 cm
+    assert load_correction(str(path))["pitch_deg"] == 0.9
+    write_correction(str(path), _data(pitch_deg=1.95, z_m=0.025), source="test", accept_jump=True)
+    assert load_correction(str(path))["pitch_deg"] == 1.95
+
+
+def test_write_correction_replaces_unreadable_old_file(tmp_path):
+    path = tmp_path / "camera_correction.yaml"
+    path.write_text("{broken: [")
+    write_correction(str(path), _data(roll_deg=0.3), source="test")
+    assert load_correction(str(path))["roll_deg"] == 0.3

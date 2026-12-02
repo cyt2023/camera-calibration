@@ -28,11 +28,18 @@ runs the same command over SSH from a laptop and copies the `check` image back.
   - IMU messages stop;
   - the head ends up more than 4° from the commanded pose, for example because
     another node moves it.
-- **A correction beyond ±3° or ±5 cm is never written.** The file is written
+- **A correction beyond ±2° or ±5 cm is never written.** The file is written
   atomically, as a temporary file followed by a rename.
+- **A large change is not overwritten automatically.** If the result differs
+  from the saved correction by more than 1° or 2 cm, it is not saved. The mount
+  rarely moves unless the robot was hit, so a person should check it first.
+  `--accept-jump` overwrites after that check.
 - **A bad correction file never stops the robot.** At launch, a missing,
   unreadable, malformed or out-of-range file falls back to the URDF camera
   mount, with an `[ERROR] lwm_tf: IGNORED camera correction` log line.
+- **Switching it off:** start the stack with `camera_correction_file:=none`, or
+  delete `~/.humanoid/camera_correction.yaml` and restart the stack. The URDF
+  camera mount is then used.
 
 ## Floor check (`ground` mode)
 

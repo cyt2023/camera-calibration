@@ -200,6 +200,8 @@ def main():
     ap.add_argument("--urdf", help="lwm_tf URDF (default: the installed or source-tree T1_23dof_full_hal.urdf)")
     ap.add_argument("--correction-file", default=DEFAULT_CORRECTION_FILE,
                     help="where lwm_tf reads the camera correction from at launch")
+    ap.add_argument("--accept-jump", action="store_true",
+                    help="overwrite even if the correction changed by more than 1 deg / 2 cm since the saved one")
     ap.add_argument("--no-save", action="store_true", help="only report, do not write the correction file")
     ap.add_argument("--booster-urdf", default=BOOSTER_URDF, help="Booster full-body URDF for leg kinematics")
     ap.add_argument("--robot", default=socket.gethostname(), help="name used in the output folder")
@@ -302,7 +304,7 @@ def main():
     print(f"report: {out_dir}/report.json")
     if reliable and not args.no_save:
         try:
-            write_correction(args.correction_file, correction_yaml, source="camera_ground_check.py")
+            write_correction(args.correction_file, correction_yaml, source="camera_ground_check.py", accept_jump=args.accept_jump)
         except ValueError as exc:
             sys.exit(f"NOT SAVED: {exc}")
         print(f"saved correction to {args.correction_file}; restart the robot stack to apply it")

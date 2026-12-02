@@ -57,7 +57,8 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'camera_correction_file',
             default_value=DEFAULT_CORRECTION_FILE,
-            description='Per-robot camera mount correction from the pre-match camera check; ignored if missing',
+            description="Per-robot camera mount correction from the camera calibration; ignored if missing "
+                        "or invalid, 'none' switches it off",
         ),
         OpaqueFunction(function=_robot_state_publisher),
     ])

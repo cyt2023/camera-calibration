@@ -29,8 +29,10 @@ CORRECTED_JOINT = "camera_link_joint"
 _KEYS = ("roll_deg", "pitch_deg", "yaw_deg", "x_m", "y_m", "z_m")
 # A real mount error is well inside these; anything larger is a failed calibration or a broken mount
 # and must not silently reach the TF tree.
-MAX_ROTATION_DEG = 3.0
+MAX_ROTATION_DEG = 2.0
 MAX_TRANSLATION_M = 0.05
+# Launch argument values that switch the correction off (camera_correction_file:=none).
+DISABLED_VALUES = ("", "none", "off", "false")
 
 
 def rpy_to_matrix(roll, pitch, yaw):
@@ -78,11 +80,14 @@ def corrected_robot_description(urdf_text, path):
     malformed or out-of-range file must never stop the robot stack, so it falls back to the URDF
     camera mount with level "error".
     """
+    if str(path).strip().lower() in DISABLED_VALUES:
+        return urdf_text, "info", "camera correction disabled (camera_correction_file:=none), using the URDF camera mount"
     try:
         correction = load_correction(path)
         if correction is None:
             return urdf_text, "info", f"no camera correction at {path}, using the URDF camera mount"
-        return apply_camera_correction(urdf_text, correction), "info", f"applied camera correction from {path}: {correction}"
+        return (apply_camera_correction(urdf_text, correction), "info",
+                f"applied camera correction from {path}: {correction} (to disable: camera_correction_file:=none)")
     except Exception as exc:  # noqa: BLE001 - any failure here must fall back, not crash the launch
         return urdf_text, "error", f"IGNORED camera correction {path} ({exc}); using the URDF camera mount"
 

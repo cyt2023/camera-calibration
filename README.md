@@ -27,7 +27,7 @@ ros2 run lwm_tf camera_calibration field --field-name Incheon2026   # 2. sweep, 
 6. [Code structure](#code-structure)
 7. [Usage](#usage)
 8. [Output](#output)
-9. [Safety](#safety)
+9. [Safety analysis](#safety-analysis)
 10. [Status and validation](#status-and-validation)
 11. [Comparison with other RoboCup teams](#comparison-with-other-robocup-teams)
 12. [Limitations and next steps](#limitations-and-next-steps)
@@ -141,7 +141,7 @@ flowchart TD
     sweep --> extract["extract line pixels (≤1500 per image)<br/>→ viewing rays"]
     extract --> solve["solve: global multi-start on all poses<br/>coarse-to-fine robust loss 0.3 → 0.12 → 0.05 m"]
     solve --> holdout["held-out check:<br/>fit on half the poses, compare on the other half<br/>URDF mount vs corrected mount"]
-    holdout --> gate{"halves agree (≤0.5°, ≤2 cm)<br/>and error not worse<br/>and robot within 25 cm of the spot<br/>and correction within ±3° / ±5 cm?"}
+    holdout --> gate{"halves agree (≤0.5°, ≤2 cm)<br/>and error not worse<br/>and robot within 25 cm of the spot<br/>and correction within ±2° / ±5 cm<br/>and change vs saved ≤ 1° / 2 cm?"}
     gate -- no --> nosave(["UNRELIABLE / NOT SAVED<br/>report and overlays kept"])
     gate -- yes --> save(["write camera_correction.yaml (atomic)<br/>restart the stack to apply"])
 ```
@@ -201,7 +201,8 @@ classDiagram
     }
     class camera_correction_py {
         <<launch side>>
-        load_correction()  limits ±3° / ±5 cm
+        load_correction()  limits ±2° / ±5 cm
+        disable: camera_correction_file:=none
         apply_camera_correction()
         corrected_robot_description()  fallback to URDF
     }
@@ -296,25 +297,99 @@ Files:
     green;
   - the raw images and `frames.json`, which `--replay` uses.
 
-## Safety
+## Safety analysis
 
-| Risk | Protection |
+**Principle: the calibration may only make the robot better. It must never stop a robot from
+playing.** A slightly wrong correction should at worst shift detections a little. It must never stop
+the stack from starting, freeze a node, or move the robot unexpectedly.
+
+### Where the calibration touches the match
+
+The calibration is a separate program that runs **before** the match. It shares **one thing** with
+the match stack: a small YAML file, read **once** when the stack starts. That read goes through a
+validator that falls back to the URDF on any problem.
+
+```mermaid
+flowchart LR
+    subgraph before["before the match (separate process)"]
+        cal["camera_calibration<br/>head motion only,<br/>never legs or mode"]
+        gates{"reliability gates<br/>±2° / ±5 cm limit<br/>jump check vs saved"}
+        cal --> gates
+    end
+    gates -- "pass: atomic write" --> file[("camera_correction.yaml")]
+    gates -- fail --> nothing(["nothing written<br/>old file kept"])
+
+    subgraph match["match stack (start-up)"]
+        val{"validate file:<br/>exists? parses?<br/>keys known? finite?<br/>within ±2° / ±5 cm?"}
+        urdf["URDF camera mount"]
+        corr["URDF + correction"]
+        rsp["robot_state_publisher → TF"]
+        val -- "valid" --> corr --> rsp
+        val -- "missing / 'none'" --> urdf
+        val -- "invalid: [ERROR] log" --> urdf
+        urdf --> rsp
+    end
+    file --> val
+```
+
+There is no path from a calibration problem to a robot that cannot play:
+
+- Any file problem leads to the URDF mount, and the stack starts.
+- The calibration process never runs during the match, and never commands legs or modes.
+
+### Failure modes
+
+| # | What goes wrong | Effect on the match | Protection | Remaining risk |
+| --- | --- | --- | --- | --- |
+| 1 | No correction file | URDF mount used, as without this tool | – | none |
+| 2 | File corrupt or half-written (power loss) | None: the stack starts with the URDF mount | Atomic write (temporary file, fsync, rename). The launch catches every error and falls back. | none |
+| 3 | Values out of range, NaN or unknown keys | None: falls back to the URDF, `[ERROR]` in the launch log | Refused by the writer and again by the launch (±2°, ±5 cm) | none |
+| 4 | **Wrong but in-range correction saved** (bad fit passed the gates) | Detections shifted: at the 2° limit, ≤ 10 cm at 3 m and ≤ 17 cm at 5 m. **The robot keeps playing.** | Saved only if both halves agree, the held-out error does not get worse, the robot is within 25 cm of the spot, and the change against the saved correction is ≤ 1° / 2 cm | **Yes, bounded.** Check the overlays and the report, and switch off if in doubt. |
+| 5 | Mount knocked after the calibration (fall) | Same as having no calibration for that offset | The next run flags the change as a jump and does not overwrite it silently | Until the next run |
+| 6 | Calibration started by mistake while the match stack runs | Head conflict for a few seconds | The head-pose check (4°) stops the sweep. Nothing is saved, and the head returns to centre. | One brief head command |
+| 7 | Robot falls or is pushed during the sweep | None on the match | The sweep stops on a mode change, more than 10° tilt or a silent IMU. Nothing is saved. | none |
+| 8 | Calibration crashes, hangs or is interrupted (Ctrl-C) | None: it is a separate process | The head returns to centre (`finally`), and no partial file is written | none |
+| 9 | Wrong field model selected | Would bias the result | The field must be named, never guessed. A wrong model also fails the pose/agreement gates. | Low |
+| 10 | Correction of another robot | Wrong mount offsets | The file lives in that robot's home directory and records the robot name and time | Only if copied by hand |
+| 11 | Simulation | None | Applied only when `sim_robot_id == 0` | none |
+
+### Worst case, quantified
+
+A correction can only reach the TF tree if it is within ±2° and ±5 cm. So the worst a calibration
+can do is the error it would add at that limit:
+
+| | at 1 m | at 3 m | at 5 m |
+| --- | ---: | ---: | ---: |
+| 2° rotation error | 3.5 cm | 10 cm | 17 cm |
+| 5 cm height error | ≤ 5 cm | ≤ 5 cm | ≤ 5 cm |
+
+The robot keeps walking, tracking and kicking. Accuracy drops, but play does not stop.
+
+### Operator controls
+
+| Situation | Action |
 | --- | --- |
-| Robot falls or is pushed during the sweep | Before each pose the sweep checks for walking mode, trunk tilt within 10° and a live IMU. Otherwise it stops, returns the head to centre and saves nothing. |
-| Another node (e.g. match behaviour) moves the head | The head must reach the commanded pose within 4°; otherwise the sweep stops |
-| Wrong field model | The field must be named explicitly; the program never guesses |
-| Bad fit saved | Saved only if the two halves agree, the held-out error does not get worse, and the robot pose is within 25 cm of the spot |
-| Absurd correction | Values beyond ±3° or ±5 cm are refused by the writer and again by the launch |
-| Half-written file (power loss) | The file is written atomically: temporary file, fsync, rename |
-| Corrupt or invalid file at match time | The launch **falls back to the URDF** and logs `[ERROR] lwm_tf: IGNORED camera correction …`. The robot stack always starts. |
-| Simulation | The correction is applied only on the real robot (`sim_robot_id == 0`) |
+| Correction in doubt during a tournament | Start the stack with `camera_correction_file:=none`, or delete `~/.humanoid/camera_correction.yaml` and restart. The URDF mount is used. |
+| A run reports a jump of more than 1° or 2 cm | Inspect the camera mount and the overlay images. Rerun, then use `--accept-jump` if the change is real. |
+| Measure without changing anything | `--no-save` |
+| Check what is active | The launch log line: `applied camera correction …` / `no camera correction …` / `IGNORED …` / `disabled` |
+
+### Verification of the safety behaviour
+
+| Behaviour | How it is verified |
+| --- | --- |
+| Fallback on a missing, malformed, out-of-range or NaN file; the off switch; the 2° limit | Unit tests (`test_camera_correction.py`) |
+| Atomic write, refusal beyond the limits, jump check, unreadable old file | Unit tests (`test_calibration_safety.py`) |
+| SweepGuard stops on a mode change, tilt, silent IMU or head mismatch | Unit tests with a simulated robot |
+| Launch on the real robot with a valid file and with no file | Run on robot .24 in an isolated ROS domain |
+| Launch on the real robot with a **bad** file | **Not yet.** Planned for the next field test. |
 
 ## Status and validation
 
 | Part | Status |
 | --- | --- |
-| Launch-side correction and fallback | 9 unit tests pass. Verified on robot .24 in an isolated ROS domain, with and without a correction file. |
-| Safety code (writer, limits, SweepGuard) | 4 unit tests pass, with a simulated robot |
+| Launch-side correction, fallback, off switch | 11 unit tests pass. Verified on robot .24 in an isolated ROS domain, with and without a correction file. |
+| Safety code (writer, limits, jump check, SweepGuard) | 6 unit tests pass, with a simulated robot |
 | Field-line solver | The self-test injects camera roll +0.6°, pitch −1.5°, height +2 cm, floor roll +0.8°, pitch −0.7°, a robot pose offset of 3 cm / 2°, and biased and false crosses. It recovers everything to within 0.04° and 3 mm. |
 | Floor check (`ground`) on a real robot | 3 runs on robot .24 agree within 0.05° and 1 mm (roll +0.5°, pitch +0.5°, height +2.6 cm) |
 | Field-line calibration on a real robot | **Not yet run.** Line detection thresholds, runtime on the robot and cross reception are unverified. |

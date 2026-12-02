@@ -529,6 +529,8 @@ def main():
     ap.add_argument("--out", default=os.path.expanduser("~/camera_field_calibration"))
     ap.add_argument("--replay", help="re-analyse a saved run directory instead of moving the robot")
     ap.add_argument("--correction-file", default=DEFAULT_CORRECTION_FILE)
+    ap.add_argument("--accept-jump", action="store_true",
+                    help="overwrite even if the correction changed by more than 1 deg / 2 cm since the saved one")
     ap.add_argument("--no-save", action="store_true")
     ap.add_argument("--no-floor-model", action="store_true",
                     help="do not fit the floor-model (leg kinematics) roll/pitch correction")
@@ -634,7 +636,7 @@ def main():
                 "field": os.path.abspath(args.field), "report": os.path.join(out_dir, "report.json"),
                 "camera_link_joint_correction": {"roll_deg": round(c["roll_deg"], 3), "pitch_deg": round(c["pitch_deg"], 3),
                                                  "yaw_deg": 0.0, "x_m": 0.0, "y_m": 0.0,
-                                                 "z_m": round(c["height_cm"] / 100, 4)}}, source="camera_field_calibration.py")
+                                                 "z_m": round(c["height_cm"] / 100, 4)}}, source="camera_field_calibration.py", accept_jump=args.accept_jump)
         except ValueError as exc:
             sys.exit(f"NOT SAVED: {exc}")
         print(f"saved correction to {args.correction_file}; restart the robot stack to apply it")

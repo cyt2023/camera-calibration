@@ -102,3 +102,22 @@ def test_corrected_robot_description_falls_back_on_bad_files(tmp_path):
     good.write_text("camera_link_joint_correction:\n  pitch_deg: 0.5\n")
     text, level, _ = corrected_robot_description(URDF, str(good))
     assert level == "info" and text != URDF
+
+
+def test_correction_can_be_switched_off(tmp_path):
+    from camera_correction import corrected_robot_description
+
+    good = tmp_path / "good.yaml"
+    good.write_text("camera_link_joint_correction:\n  pitch_deg: 0.5\n")
+    for value in ("none", "NONE", "off", ""):
+        text, level, message = corrected_robot_description(URDF, value)
+        assert text == URDF and level == "info" and "disabled" in message
+
+
+def test_rotation_limit_is_two_degrees(tmp_path):
+    path = tmp_path / "c.yaml"
+    path.write_text("camera_link_joint_correction:\n  roll_deg: 1.9\n")
+    assert load_correction(str(path))["roll_deg"] == 1.9
+    path.write_text("camera_link_joint_correction:\n  roll_deg: 2.1\n")
+    with pytest.raises(ValueError):
+        load_correction(str(path))
