@@ -38,7 +38,8 @@ def _robot_state_publisher(context):
         name='lwm_robot_state_publisher',
         parameters=[{
             'robot_description': robot_description,
-            'frame_prefix': robot_frame_prefix
+            'frame_prefix': robot_frame_prefix,
+            'publish_frequency': 100.0
         }],
         remappings=[
             ('joint_states', 'HAL/joint_states')
